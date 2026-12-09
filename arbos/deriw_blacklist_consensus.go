@@ -50,7 +50,11 @@ func (p *TxProcessor) incrementDeriwFailedNoopNonces() {
 // addresses, EIP-7702 targets, refund addresses, nested EVM calls, or
 // protocol-generated ArbitrumInternalTx execution.
 func (p *TxProcessor) checkTopLevelDeriwBlacklist(gasRemaining *uint64) (multigas.MultiGas, error) {
-	if p == nil || p.state == nil || p.msg == nil || p.state.DeriwOSVersion() < arbosState.DeriwOSVersion_ConsensusBlacklist || p.MsgIsNonMutating() {
+	if p == nil || p.state == nil || p.msg == nil || p.state.DeriwOSVersion() < arbosState.DeriwOSVersion_ConsensusBlacklist {
+		return multigas.ZeroGas(), nil
+	}
+	gasEstimation := p.msg.TxRunContext != nil && p.msg.TxRunContext.IsGasEstimation()
+	if p.MsgIsNonMutating() && !gasEstimation {
 		return multigas.ZeroGas(), nil
 	}
 	if p.msg.Tx != nil {
@@ -95,6 +99,11 @@ func (p *TxProcessor) checkTopLevelDeriwBlacklist(gasRemaining *uint64) (multiga
 	if checkGas.SingleGas() > *gasRemaining {
 		usedGas := multigas.ComputationGas(*gasRemaining)
 		*gasRemaining = 0
+		// Estimates must account for the lookup cost without applying the
+		// failed-transaction nonce updates or blacklist rejection policy.
+		if gasEstimation {
+			return usedGas, vm.ErrOutOfGas
+		}
 		p.incrementDeriwFailedNoopNonces()
 		if quarantined {
 			p.deriwBlacklistViolation = vm.ErrDeriwBlacklisted
@@ -104,7 +113,7 @@ func (p *TxProcessor) checkTopLevelDeriwBlacklist(gasRemaining *uint64) (multiga
 	}
 
 	*gasRemaining -= checkGas.SingleGas()
-	if !quarantined {
+	if gasEstimation || !quarantined {
 		return checkGas, nil
 	}
 

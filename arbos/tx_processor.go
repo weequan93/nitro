@@ -1005,6 +1005,12 @@ func (p *TxProcessor) IsCalldataPricingIncreaseEnabled() bool {
 
 func (p *TxProcessor) RevertedTxHook(gasRemaining *uint64, usedMultiGas multigas.MultiGas) (multigas.MultiGas, error) {
 	if p.msg.Tx == nil {
+		// Ordinary RPC gas estimates have no transaction object. They still
+		// need the consensus lookup cost charged before contract execution.
+		if p.msg.TxRunContext != nil && p.msg.TxRunContext.IsGasEstimation() {
+			checkGas, err := p.checkTopLevelDeriwBlacklist(gasRemaining)
+			return usedMultiGas.SaturatingAdd(checkGas), err
+		}
 		return usedMultiGas, nil
 	}
 
