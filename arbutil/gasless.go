@@ -9,7 +9,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/offchainlabs/nitro/arbos/pricer"
 )
 
 var (
@@ -40,45 +39,9 @@ func IsGaslessTx(tx *types.Transaction) bool {
 }
 
 func IsCustomPriceTx(tx *types.Transaction) bool {
-	if tx != nil && tx.To() != nil {
-		IsGaslessContract, err := GASLESS_CONTRACT[tx.To().String()]
-		if !err {
-			return false
-		}
-		return IsGaslessContract
-	}
-	return false
+	return tx != nil && IsCustomPriceAddr(tx.To())
 }
 
 func IsCustomPriceAddr(addr *common.Address) bool {
-	IsGaslessContract, err := GASLESS_CONTRACT[addr.String()]
-	if !err {
-		return false
-	}
-	return IsGaslessContract
-}
-
-func IsCustomPriceTxCheck(pricer *pricer.Pricer, tx *types.Transaction) bool {
-	if tx != nil && tx.To() != nil {
-
-		addr := common.HexToAddress(tx.To().String())
-		IsGaslessContract, err := pricer.TxToAddrs().IsMember(addr)
-		if err != nil {
-			return false
-		}
-		return IsGaslessContract
-	}
-	return false
-}
-
-func IsCustomPriceTxCheckAddr(pricer *pricer.Pricer, addr *common.Address) bool {
-	if addr == nil {
-		return false
-	}
-	IsGaslessContract, err := pricer.TxToAddrs().IsMember(*addr)
-	if err != nil {
-		return false
-	}
-	return IsGaslessContract
-
+	return addr != nil && GASLESS_CONTRACT[addr.String()]
 }

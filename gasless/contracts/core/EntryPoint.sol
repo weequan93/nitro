@@ -9,8 +9,6 @@ pragma solidity ^0.8.12;
 /* solhint-disable no-inline-assembly */
 /* solhint-disable reason-string */
 
-import "../nitro/ArbGasInfo.sol";
-import "../nitro/ArbInfo.sol";
 import "../nitro/ArbOwnerPublic.sol";
 import "../nitro/ArbSys.sol";
 
@@ -36,8 +34,6 @@ contract EntryPoint is IEntryPoint, StakeManager {
         uint256 contextOffset;
         uint256 preOpGas;
     }
-
-    using UserOperationLib for UserOperation;
 
     // gas fee receipt address
     // solhint-disable-next-line var-name-mixedcase

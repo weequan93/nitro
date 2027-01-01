@@ -6,28 +6,20 @@ package subAccount
 import (
 	"bytes"
 	"encoding/hex"
+	"math/big"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/offchainlabs/nitro/arbos/addressMap"
 	"github.com/offchainlabs/nitro/arbos/addressSet"
 	"github.com/offchainlabs/nitro/arbos/storage"
-	"math/big"
 )
 
-type Offset uint64
-
-var (
-	// web3.eth.abi.encodeFunctionSignature(approve((address,address))'
-	ERC20_APPROVE_OP_SIG, _ = hex.DecodeString("095ea7b3")
-	// 095ea7b3 | 00000000000000000000000035b3ac4003e1afee7601c190db4f039fcb1bbcb5
-)
+// ERC20_APPROVE_OP_SIG is the selector for approve(address,uint256).
+var ERC20_APPROVE_OP_SIG, _ = hex.DecodeString("095ea7b3")
 
 type SubAccountState struct {
-	storage *storage.Storage
-	//parentChildRelation *storage.Storage
-	//childParentRelation *storage.Storage
 	parentChildRelation *addressMap.AddressMap
 	childParentRelation *addressMap.AddressMap
-	relationTimer       *storage.Storage
 	allowedAddress      *addressSet.AddressSet
 	subAccountOwner     *addressSet.AddressSet
 	hashSpend           *storage.Storage
@@ -41,17 +33,14 @@ var (
 	childParentRelationOffset SubspaceID = []byte{1}
 	allowedAddressOffSet      SubspaceID = []byte{2}
 	subAccountOwnerOffSet     SubspaceID = []byte{3}
-	relationTimerOffSet       SubspaceID = []byte{4}
-	hashSpendOffset           SubspaceID = []byte{5}
-	usdtAddressOffset         SubspaceID = []byte{6}
+	// Subspace 4 is reserved for the legacy relation timer.
+	hashSpendOffset   SubspaceID = []byte{5}
+	usdtAddressOffset SubspaceID = []byte{6}
 )
 
 func InitializeSubAccountState(sto *storage.Storage) error {
-	//sto.OpenSubStorage(parentChildRelationOffset)
-	//sto.OpenSubStorage(childParentRelationOffset)
 	addressMap.Initialize(sto.OpenSubStorage(parentChildRelationOffset))
 	addressMap.Initialize(sto.OpenSubStorage(childParentRelationOffset))
-	sto.OpenSubStorage(relationTimerOffSet)
 	sto.OpenSubStorage(hashSpendOffset)
 	_ = addressSet.Initialize(sto.OpenSubStorage(allowedAddressOffSet))
 	_ = addressSet.Initialize(sto.OpenSubStorage(usdtAddressOffset))
@@ -59,16 +48,11 @@ func InitializeSubAccountState(sto *storage.Storage) error {
 }
 
 func OpenSubAccountState(sto *storage.Storage) *SubAccountState {
-
 	return &SubAccountState{
-		storage: sto,
-		//parentChildRelation: sto.OpenSubStorage(parentChildRelationOffset),
-		//childParentRelation: sto.OpenSubStorage(childParentRelationOffset),
 		parentChildRelation: addressMap.OpenAddressMap(sto.OpenSubStorage(parentChildRelationOffset)),
 		childParentRelation: addressMap.OpenAddressMap(sto.OpenSubStorage(childParentRelationOffset)),
 		allowedAddress:      addressSet.OpenAddressSet(sto.OpenSubStorage(allowedAddressOffSet)),
 		subAccountOwner:     addressSet.OpenAddressSet(sto.OpenSubStorage(subAccountOwnerOffSet)),
-		relationTimer:       sto.OpenSubStorage(relationTimerOffSet),
 		hashSpend:           sto.OpenSubStorage(hashSpendOffset),
 		usdtAddress:         addressSet.OpenAddressSet(sto.OpenSubStorage(usdtAddressOffset)),
 	}
@@ -188,15 +172,11 @@ func (subAccountState *SubAccountState) RevokeRelation(parentAccount common.Addr
 }
 
 func (subAccountState *SubAccountState) ReadRelationFromParent(parentAccount common.Address) (common.Address, error) {
-	//childAccount, err := subAccountState.parentChildRelation.Get(common.BytesToHash(parentAccount.Bytes()))
-	childAccount, err := subAccountState.parentChildRelation.GetMember(parentAccount)
-	return childAccount, err
+	return subAccountState.parentChildRelation.GetMember(parentAccount)
 }
 
 func (subAccountState *SubAccountState) ReadRelationFromChild(subAccount common.Address) (common.Address, error) {
-	//parentAccount, err := subAccountState.childParentRelation.Get(common.BytesToHash(subAccount.Bytes()))
-	parentAccount, err := subAccountState.childParentRelation.GetMember(subAccount)
-	return parentAccount, err
+	return subAccountState.childParentRelation.GetMember(subAccount)
 }
 
 func (subAccountState *SubAccountState) AllowedAddress() *addressSet.AddressSet {
@@ -214,7 +194,6 @@ func (subAccountState *SubAccountState) SetUsedHash(hash common.Hash) error {
 }
 
 func (subAccountState *SubAccountState) ResetAllRelationship() error {
-
 	err := subAccountState.childParentRelation.Clear()
 	if err != nil {
 		return err
@@ -229,7 +208,6 @@ func (subAccountState *SubAccountState) ResetAllRelationship() error {
 }
 
 func (subAccountState *SubAccountState) ResetAllRelationshipByIndex(size uint64) error {
-
 	err := subAccountState.childParentRelation.ClearBySize(size)
 	if err != nil {
 		return err
@@ -318,45 +296,15 @@ func (subAccountState *SubAccountState) GetParentAddress(subAccount common.Addre
 			return nil, err
 		}
 
-		isAllowedUsdtAddress, err := subAccountState.IsAllowedUsdtAddress(*contractAddress, txData)
+		isAllowedUsdtAddress, _ := subAccountState.IsAllowedUsdtAddress(*contractAddress, txData)
 
 		if isAllowedAddress || isAllowedUsdtAddress {
-
-			//isValidSession, _, _, err := subAccountState.IsValidSession(subAccount)
-			//if err != nil {
-			//	return nil, err
-			//}
-			//
-			//if isValidSession == false {
-			//	// over current time
-			//	return nil, err
-			//}
 			return &parentAccount, nil
 		}
 	}
 
 	return nil, nil
 }
-
-//func (subAccountState *SubAccountState) IsValidSession(subAccount common.Address) (bool, *big.Int, *big.Int, error) {
-//	relationTimeHash, err := subAccountState.relationTimer.Get(common.BytesToHash(subAccount.Bytes()))
-//	if err != nil {
-//		return false, nil, nil, err
-//	}
-//
-//	relationTime := new(big.Int).SetBytes(relationTimeHash.Bytes())
-//	relationEndTime := big.NewInt(0)
-//	relationEndTime.Add(relationTime, big.NewInt(60*60*24*7))
-//
-//	currentTimestamp := big.NewInt(time.Now().Unix())
-//
-//	if currentTimestamp.Cmp(relationEndTime) > 0 {
-//		// over current time
-//		return false, relationTime, relationEndTime, nil
-//	}
-//
-//	return true, relationTime, relationEndTime, nil
-//}
 
 func (subAccountState *SubAccountState) IsAllowedUsdtAddress(contractAddress common.Address, txData []byte) (bool, error) {
 	isUsdtMember, err := subAccountState.usdtAddress.IsMember(contractAddress)
@@ -395,7 +343,6 @@ func (subAccountState *SubAccountState) UsdtAddress() *addressSet.AddressSet {
 }
 
 func (subAccountState *SubAccountState) ReadAccountGranted(parentAccount common.Address) (common.Address, error) {
-	//parentAccount, err := subAccountState.childParentRelation.Get(common.BytesToHash(subAccount.Bytes()))
 	subAccount, err := subAccountState.parentChildRelation.GetMember(parentAccount)
 	return subAccount, err
 }

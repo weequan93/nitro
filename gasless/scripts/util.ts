@@ -1,9 +1,6 @@
-import { BigNumber, BigNumberish, Wallet } from "ethers";
-import { arrayify, keccak256 } from "ethers/lib/utils";
+import { BigNumberish } from "ethers";
 import { ethers } from "hardhat";
 import { Counter, EntryPoint, NitroPaymaster } from "../typechain-types";
-
-let counter = 0;
 
 export async function deployEntryPoint(
   l1PricerFundsPoolAddress: string,
@@ -31,12 +28,4 @@ export async function deployCounter(): Promise<Counter> {
   const Contract = await ethers.getContractFactory("Counter");
   const contract = await Contract.deploy();
   return await contract.deployed();
-}
-
-// create non-random account, so gas calculations are deterministic
-export function createNonRandomWallet(): Wallet {
-  const privateKey = keccak256(
-    Buffer.from(arrayify(BigNumber.from(++counter)))
-  );
-  return new ethers.Wallet(privateKey, ethers.provider);
 }

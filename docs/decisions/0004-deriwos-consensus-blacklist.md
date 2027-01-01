@@ -34,7 +34,22 @@ Funding-only deposits and retryable submissions are allowed so L1 funds are alwa
 
 The check applies once to an externally originated top-level transaction. Protocol-generated `ArbitrumInternalTx` execution is not checked. The scope is intentionally not a full EVM quarantine: DeriwOS 1 does not inspect calldata, ERC-20 owners/recipients/spenders, nested `CALL` targets, `CALLCODE`, `DELEGATECALL`, `STATICCALL`, derived `CREATE` or `CREATE2` addresses, `SELFDESTRUCT` beneficiaries, EIP-7702 authorities/code targets, or retryable refund and beneficiary addresses. A clean top-level sender and destination can therefore interact with a blacklisted address indirectly. This limitation is accepted for DeriwOS 1 and must not be represented as bypass-proof enforcement.
 
-Non-mutating RPC simulation remains available. Blacklist membership reads for consensus checks are charged deterministically: both legacy sets are read once for each unique checked address.
+### RPC gas estimation
+
+From DeriwOS 1, `eth_estimateGas` includes the execution cost of the
+top-level blacklist reads, even when the RPC message has no signed
+transaction. Each unique checked address costs two membership reads.
+[DeriwOS 6](0005-blacklist-ban-types.md) adds a third read for the ban
+type. The retryable regression case checks three addresses at 800 gas
+per read, for a total of 7,200 gas on DeriwOS 6.
+
+An estimate can run out of gas while covering these reads. Estimation
+does not apply a blacklist rejection or its failed-transaction nonce
+updates. A successful estimate therefore gives no guarantee of admission.
+`eth_call` skips this check. Funding-only and internal transactions retain
+their exemptions. See the [regression tests](../../arbos/deriw_blacklist_estimation_test.go).
+
+### Recovery safeguards
 
 System/recovery safety rules are:
 

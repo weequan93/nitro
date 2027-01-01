@@ -1,6 +1,7 @@
 [submodule "go-ethereum"]
 	path = go-ethereum
 	url = https://github.com/weequan93/go-ethereum.git
+	branch = deriw-dev
 [submodule "crates/wasm-libraries/soft-float/SoftFloat"]
 	path = crates/wasm-libraries/soft-float/SoftFloat
 	url = https://github.com/OffchainLabs/SoftFloat.git
@@ -10,7 +11,7 @@
 [submodule "contracts"]
 	path = contracts
 	url = https://github.com/weequan93/nitro-contracts
-	branch = develop
+	branch = deriw-dev
 [submodule "crates/wasm-testsuite/testsuite"]
 	path = crates/wasm-testsuite/testsuite
 	url = https://github.com/WebAssembly/testsuite.git
@@ -20,6 +21,7 @@
 [submodule "nitro-testnode"]
 	path = nitro-testnode
 	url = https://github.com/weequan93/nitro-testnode
+	branch = deriw-dev
 [submodule "crates/langs/rust"]
 	path = crates/langs/rust
 	url = https://github.com/OffchainLabs/stylus-sdk-rs.git
@@ -41,3 +43,4 @@
 [submodule "contracts-local/src/precompiles"]
 	path = contracts-local/src/precompiles
 	url = https://github.com/weequan93/nitro-precompile-interfaces
+	branch = deriw-dev

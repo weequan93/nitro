@@ -438,6 +438,6 @@ if [ "$strict" = "1" ] && [ -n "$strict_failures" ]; then
   printf '\n' >&2
   printf 'ERROR: strict routing check failed. Offenders:\n' >&2
   printf '%s' "$strict_failures" >&2
-  printf "Re-run 'make init-submodules' to repair. See docs/private-submodules.md for context.\n" >&2
+  printf "Re-run 'make init-submodules' to repair. See docs/README.md#submodule-checks for context.\n" >&2
   exit 1
 fi

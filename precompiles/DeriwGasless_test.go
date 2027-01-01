@@ -13,17 +13,12 @@ import (
 func TestGaslessOwner(t *testing.T) {
 	evm := newMockEVMForTesting()
 	caller := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
-	// tracer := util.NewTracingInfo(evm, testhelpers.RandomAddress(), types.ArbosAddress, util.TracingDuringEVM)
-	// state, err := arbosState.OpenArbosState(evm.StateDB, burn.NewSystemBurner(tracer, false))
-	// Require(t, err)
-	// Require(t, state.DeriwGasless().Add(caller))
 
 	addr1 := common.BytesToAddress(crypto.Keccak256([]byte{1})[:20])
 	addr2 := common.BytesToAddress(crypto.Keccak256([]byte{2})[:20])
 	addr3 := common.BytesToAddress(crypto.Keccak256([]byte{3})[:20])
 
 	prec := &DeriwGasless{}
-	// gasInfo := &ArbGasInfo{}
 	callCtx := testContext(caller, evm)
 
 	// the zero address is an owner by default

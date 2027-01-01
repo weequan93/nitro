@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.12;
 
-/* solhint-disable no-inline-assembly */
-
 /**
  * User Operation struct
  * @param callContract the contract address user wants to call execution.
@@ -22,26 +20,4 @@ struct UserOperation {
     uint256 maxFeePerGas;
     uint256 maxPriorityFeePerGas;
     bytes paymasterAndData;
-}
-
-library UserOperationLib {
-    //relayer/miner might submit the TX with higher priorityFee, but the user should not
-    // pay above what he signed for.
-    function gasPrice(
-        UserOperation calldata userOp
-    ) internal view returns (uint256) {
-        unchecked {
-            uint256 maxFeePerGas = userOp.maxFeePerGas;
-            uint256 maxPriorityFeePerGas = userOp.maxPriorityFeePerGas;
-            if (maxFeePerGas == maxPriorityFeePerGas) {
-                //legacy mode (for networks that don't support basefee opcode)
-                return maxFeePerGas;
-            }
-            return min(maxFeePerGas, maxPriorityFeePerGas + block.basefee);
-        }
-    }
-
-    function min(uint256 a, uint256 b) internal pure returns (uint256) {
-        return a < b ? a : b;
-    }
 }

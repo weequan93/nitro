@@ -1,10 +1,21 @@
-# Decisions
+# Architecture decisions
 
-For new Architectural Decision Records (ADRs), please use one of the following templates as a starting point:
+## DeriwOS
 
-* [adr-template.md](adr-template.md) has all sections, with explanations about them.
-* [adr-template-minmal.md](adr-template-minimal.md) only contains mandatory sections, with explanations about them. <!-- ### Consequences also contained, though marked as "optional" -->
-* [adr-template-bare.md](adr-template-bare.md) has all sections, wich are empty (no explanations).
-* [adr-template-bare-minimal.md](adr-template-bare-minimal.md) has the mandatory sections, without explanations. <!-- ### Consequences also contained, though marked as "optional" -->
+- [0004 – Version the execution blacklist with DeriwOS](0004-deriwos-consensus-blacklist.md)
+- [0005 – Store one blacklist ban type per address](0005-blacklist-ban-types.md)
 
-The MADR documentation is available at <https://adr.github.io/madr/> while general information about ADRs is available at <https://adr.github.io/>.
+## Nitro
+
+- [0000 – Record architecture decisions in Markdown](0000-use-markdown-architectural-decision-records.md)
+- [0001 – Avoid primitive constraint types](0001-avoid-primitive-constraint-types.md)
+- [0002 – Meter gas across resource types](0002-multi-dimensional-gas-metering.md)
+- [0003 – Refund multi-dimensional gas](0003-multi-dimensional-gas-refunds.md)
+
+## Add a decision
+
+Choose a [full](adr-template.md) or [minimal](adr-template-minimal.md)
+template. The same templates are available with empty sections in
+[full](adr-template-bare.md) and [minimal](adr-template-bare-minimal.md)
+form. Give the record the next number and link it here.
+See [MADR](https://adr.github.io/madr/) for the format.

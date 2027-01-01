@@ -142,7 +142,8 @@ if (record.get("stage") != "image_verification"
         or any(record.get(k) != v for k, v in
                (("image", image), ("source_revision", nitro), ("geth_revision", geth), ("base_image", base)))):
     raise SystemExit("Saved verification identity/stage differs; retain this directory for review.")
-for name in ("runtime-before.json", "payload/nitro", "payload/checks.txt", "source/scripts/check-main-runtime.py"):
+for name in ("runtime-before.json", "payload/nitro", "payload/checks.txt",
+             "payload/block-diagnostics-checks.txt", "source/scripts/check-main-runtime.py"):
     if not (root / name).is_file():
         raise SystemExit("Missing verification input: " + name)
 backup = root / ("status.before-verify-" + str(time.time_ns()) + ".json")

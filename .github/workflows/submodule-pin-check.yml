@@ -131,10 +131,11 @@ jobs:
           }
 
           declare -Ar exceptions=(
-            [contracts]=develop
+            [contracts]=deriw-dev
+            [contracts-local/src/precompiles]=deriw-dev
+            [go-ethereum]=deriw-dev
             [contracts-legacy]=v2-main
-            [nitro-testnode]=master
-            [bold]=main
+            [nitro-testnode]=deriw-dev
             [safe-smart-account]=release/v1.5.0
             [crates/langs/bf]=main
             [crates/langs/c]=main

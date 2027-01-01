@@ -17,8 +17,7 @@ abstract contract BasePaymaster is IPaymaster, Ownable {
 
     address private immutable admin;
 
-    // Only users in the whitelist are valide.
-    // This is for demo only. Do not use this on mainnet.
+    // This optional user list is independent of the target allowlist.
     mapping(address => bool) private whitelist;
 
     // User can only make calls to the contracts from `availAddrs`.
@@ -131,7 +130,7 @@ abstract contract BasePaymaster is IPaymaster, Ownable {
         require(msg.sender == address(entryPoint));
     }
 
-    /// validate the call is mode from whitelist
+    /// Check whether the transaction origin is on the optional user list.
     function _requireFromWhitelist() internal view virtual {
         // FIXME: use UserOpseration.sender instead
         require(whitelist[tx.origin] == true, "Verifying user in whitelist.");

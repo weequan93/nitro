@@ -6,9 +6,9 @@
     {
       "path": "README.md",
       "category": "record",
-      "bytes": 5627,
-      "sha256": "b1d6ba7b43c6bf7fdf074f7fcfc77f0b00945252e21c12d78a3572365084f16c",
-      "description": "本次记录与执行流程"
+      "bytes": 3037,
+      "sha256": "fbc2a51785b17da92b7764e0d6fac3ae71acd6337f236df033fedadbdd219510",
+      "description": "Deriw Nitro"
     },
     {
       "path": "arbnode/batch_poster.go",
@@ -27,8 +27,8 @@
     {
       "path": "arbos/blacklist/blacklist.go",
       "category": "code",
-      "bytes": 3364,
-      "sha256": "650af2e3e552d086c5dbb346fda264fe8a3dbd0cecafac6bb6af761e35d7a0cd",
+      "bytes": 8729,
+      "sha256": "43db7412043b9676829d59ba67ce761d483b00239b27709e14ea5873b0f0422f",
       "description": "本分支的协议或运行实现参考。"
     },
     {
@@ -272,8 +272,8 @@
     {
       "path": "execution/gethexec/sequencer.go",
       "category": "code",
-      "bytes": 72117,
-      "sha256": "81e70199271b0bea5e5d716113146c6756a2131ce97c848cb6e660443c2093d2",
+      "bytes": 74377,
+      "sha256": "e652e74a62bf8235c3647c9014fba67f47a00519682508c7dc6825a8a843a76e",
       "description": "本分支的协议或运行实现参考。"
     },
     {

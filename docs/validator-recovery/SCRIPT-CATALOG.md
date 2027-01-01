@@ -24,7 +24,7 @@ toolkit 为本次正式准备入口；diagnostics、snapshot、legacy、distribu
 
 | 文件 | 内容 / 限制 |
 | --- | --- |
-| [README.md](../../README.md) | 本次记录与执行流程 |
+| [README.md](../../README.md) | Deriw Nitro |
 | [docs/validator-recovery/EXECUTION-RECORD.md](../../docs/validator-recovery/EXECUTION-RECORD.md) | 实际执行与证据 |
 | [docs/validator-recovery/LAYOUT.md](../../docs/validator-recovery/LAYOUT.md) | 目录规划与迁移 |
 | [docs/validator-recovery/README.md](../../docs/validator-recovery/README.md) | Deriw validator 恢复工作记录 |

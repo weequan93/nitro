@@ -9,7 +9,7 @@ pragma solidity ^0.8.12;
 /* solhint-disable no-inline-assembly */
 /* solhint-disable reason-string */
 
-import "./UserOperartion.sol";
+import "./UserOperation.sol";
 import "./IStakeManager.sol";
 
 interface IEntryPoint is IStakeManager {
