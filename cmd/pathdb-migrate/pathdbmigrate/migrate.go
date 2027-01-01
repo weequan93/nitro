@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -22,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/pathdb"
 
+	"github.com/offchainlabs/nitro/cmd/pathdb-migrate/internal/legacy"
 	"github.com/offchainlabs/nitro/util/dbutil"
 )
 
@@ -127,7 +130,35 @@ func ensureDestinationReady(db ethdb.Database, expected *selectedState) error {
 	return nil
 }
 
+func ensureSelectedStateStillCanonical(db ethdb.Database, expected *selectedState, label string) error {
+	current, err := selectState(db, strconv.FormatUint(expected.header.Number.Uint64(), 10))
+	if err != nil {
+		return fmt.Errorf("recheck %s selected block: %w", label, err)
+	}
+	if current.header.Hash() != expected.header.Hash() || current.root != expected.root {
+		return fmt.Errorf(
+			"%s selected state changed during conversion at block %d: selectedBlock=%s canonicalBlock=%s selectedRoot=%s canonicalRoot=%s",
+			label,
+			expected.header.Number.Uint64(),
+			expected.header.Hash(),
+			current.header.Hash(),
+			expected.root,
+			current.root,
+		)
+	}
+	return nil
+}
+
 func (m *Migrator) Run(ctx context.Context) error {
+	if m.config.FindStateRoot != "" {
+		return m.findStateRoot(ctx)
+	}
+	if m.config.CompareDatabases {
+		return m.compareDatabases(ctx)
+	}
+	if m.config.RepairPathState {
+		return m.repairPathState(ctx)
+	}
 	if m.config.AccountHistory.Enable {
 		return m.runAccountHistory(ctx)
 	}
@@ -198,6 +229,8 @@ func (m *Migrator) Run(ctx context.Context) error {
 		"number", state.header.Number.Uint64(),
 		"block", state.header.Hash(),
 		"root", state.root,
+		"stateWorkers", m.config.StateWorkers,
+		"stateMaxInFlight", m.config.StateMaxInFlight,
 	)
 
 	if !m.config.Migrate {
@@ -220,6 +253,12 @@ func (m *Migrator) Run(ctx context.Context) error {
 		return err
 	}
 	err = m.convertState(ctx, src, dst, state.root, true)
+	if err == nil {
+		err = ensureSelectedStateStillCanonical(src, state, "source")
+	}
+	if err == nil {
+		err = ensureSelectedStateStillCanonical(dst, state, "destination")
+	}
 	if err == nil {
 		err = m.writePathMetadata(dst, state.root)
 	}
@@ -269,6 +308,266 @@ func (m *Migrator) Run(ctx context.Context) error {
 	return nil
 }
 
+// repairPathState replaces only the destination PathDB trie layer and its
+// current-root metadata. The source and destination canonical block must match,
+// and the destination must not contain state history. A failed repair leaves
+// the unfinished-conversion canary in place so the database cannot be started
+// accidentally before a successful retry or restore from backup.
+func (m *Migrator) repairPathState(ctx context.Context) error {
+	src, err := openChainDB(&m.config.Src, "src-repair", true, false)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err := ensureHashSource(src); err != nil {
+		return err
+	}
+	state, err := selectState(src, m.config.Block)
+	if err != nil {
+		return err
+	}
+
+	dst, err := openChainDB(&m.config.Dst, "dst-repair", false, m.config.IgnoreUnfinished)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	if scheme := rawdb.ReadStateScheme(dst); scheme != rawdb.PathScheme {
+		return fmt.Errorf("destination state scheme must be path, got %q", scheme)
+	}
+	dstState, err := selectState(dst, m.config.Block)
+	if err != nil {
+		return fmt.Errorf("destination selected block: %w", err)
+	}
+	if dstState.header.Hash() != state.header.Hash() || dstState.root != state.root {
+		return fmt.Errorf(
+			"source and destination canonical state differ at block %d: sourceBlock=%s destinationBlock=%s sourceRoot=%s destinationRoot=%s",
+			state.header.Number.Uint64(), state.header.Hash(), dstState.header.Hash(), state.root, dstState.root,
+		)
+	}
+
+	currentRoot := pathAccountRoot(dst)
+	log.Info("PathDB repair preflight",
+		"block", state.header.Number.Uint64(),
+		"canonicalRoot", state.root.Hex(),
+		"currentPathRoot", currentRoot.Hex(),
+		"stateWorkers", m.config.StateWorkers,
+		"stateMaxInFlight", m.config.StateMaxInFlight)
+	if currentRoot == state.root && !m.config.ForceRepairPathState {
+		log.Info("Destination PathDB already matches the selected canonical state")
+		if err := VerifyPathState(ctx, dst, state.root); err == nil {
+			if m.config.IgnoreUnfinished {
+				if err := dbutil.DeleteUnfinishedConversionCanary(dst); err != nil {
+					return err
+				}
+				if err := dst.SyncKeyValue(); err != nil {
+					return err
+				}
+				log.Info("Deleted unfinished conversion canary after successful repair verification")
+			}
+			return nil
+		} else {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			log.Warn("Destination PathDB root matches but full verification failed; rewriting the selected canonical state", "err", err)
+		}
+	} else if currentRoot == state.root {
+		log.Warn("Skipping initial destination verification and forcing PathDB state rewrite")
+	}
+	if rawdb.ReadPersistentStateID(dst) != 0 {
+		return errors.New("destination persistent state ID is nonzero; refusing to replace a PathDB with existing history")
+	}
+	ancientDir, err := dst.AncientDatadir()
+	if err != nil {
+		return fmt.Errorf("destination ancient directory: %w", err)
+	}
+	freezer, err := rawdb.NewStateFreezer(ancientDir, false, false)
+	if err != nil {
+		return fmt.Errorf("open destination state freezer: %w", err)
+	}
+	frozen, frozenErr := freezer.Ancients()
+	closeErr := freezer.Close()
+	if frozenErr != nil {
+		return fmt.Errorf("read destination state history size: %w", frozenErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close destination state freezer: %w", closeErr)
+	}
+	if frozen != 0 {
+		return fmt.Errorf("destination contains %d state history entries; refusing in-place PathDB repair", frozen)
+	}
+
+	m.stats.Reset()
+	if err := dbutil.PutUnfinishedConversionCanary(dst); err != nil {
+		return err
+	}
+	log.Info("PathDB state rewrite started",
+		"block", state.header.Number.Uint64(),
+		"root", state.root,
+		"stateWorkers", m.config.StateWorkers,
+		"stateMaxInFlight", m.config.StateMaxInFlight,
+		"idealBatchSize", m.config.IdealBatchSize)
+	if err := m.convertState(ctx, src, dst, state.root, true); err != nil {
+		return fmt.Errorf("rewrite destination PathDB trie: %w", err)
+	}
+	if err := ensureSelectedStateStillCanonical(src, state, "source"); err != nil {
+		return err
+	}
+	if err := ensureSelectedStateStillCanonical(dst, state, "destination"); err != nil {
+		return err
+	}
+	if err := m.writePathMetadata(dst, state.root); err != nil {
+		return fmt.Errorf("write repaired PathDB metadata: %w", err)
+	}
+	if err := dst.SyncKeyValue(); err != nil {
+		return fmt.Errorf("sync repaired PathDB: %w", err)
+	}
+	if err := VerifyPathState(ctx, dst, state.root); err != nil {
+		return fmt.Errorf("verify repaired PathDB: %w", err)
+	}
+	if err := dbutil.DeleteUnfinishedConversionCanary(dst); err != nil {
+		return err
+	}
+	if err := dst.SyncKeyValue(); err != nil {
+		return err
+	}
+	log.Info("PathDB repair completed",
+		"block", state.header.Number.Uint64(),
+		"root", state.root.Hex(),
+		"accountNodes", m.stats.AccountNodes(),
+		"storageNodes", m.stats.StorageNodes(),
+		"MB", m.stats.Bytes()/1024/1024,
+		"elapsed", m.stats.Elapsed())
+	return nil
+}
+
+// compareDatabases compares canonical headers in two offline chain databases.
+// It is useful for proving whether a converted destination came from the same
+// snapshot as its source; neither database is opened for writing.
+func (m *Migrator) compareDatabases(ctx context.Context) error {
+	src, err := openChainDB(&m.config.Src, "src-compare", true, false)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := openChainDB(&m.config.Dst, "dst-compare", true, true)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	srcHead := rawdb.ReadHeadHeader(src)
+	if srcHead == nil {
+		return errors.New("missing source head header")
+	}
+	dstHead := rawdb.ReadHeadHeader(dst)
+	if dstHead == nil {
+		return errors.New("missing destination head header")
+	}
+	srcEnd, err := selectState(src, m.config.CompareEnd)
+	if err != nil {
+		return err
+	}
+	dstEnd, err := selectState(dst, m.config.CompareEnd)
+	if err != nil {
+		return err
+	}
+	end := srcEnd.header.Number.Uint64()
+	if dstEnd.header.Number.Uint64() < end {
+		end = dstEnd.header.Number.Uint64()
+	}
+	if m.config.CompareStart > end {
+		return fmt.Errorf("compare-start-block %d is greater than end block %d", m.config.CompareStart, end)
+	}
+	dstPathRoot := pathAccountRoot(dst)
+	var (
+		pathRootBlock uint64
+		pathRootFound bool
+		lastSrcRoot   common.Hash
+		lastDstRoot   common.Hash
+	)
+	for number := m.config.CompareStart; number <= end; number++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		srcHash := rawdb.ReadCanonicalHash(src, number)
+		dstHash := rawdb.ReadCanonicalHash(dst, number)
+		if srcHash != dstHash {
+			return fmt.Errorf("first canonical mismatch at block %d: source=%s destination=%s", number, srcHash, dstHash)
+		}
+		if srcHash == (common.Hash{}) {
+			return fmt.Errorf("missing canonical block %d in source and/or destination", number)
+		}
+		srcHeader := rawdb.ReadHeader(src, srcHash, number)
+		dstHeader := rawdb.ReadHeader(dst, dstHash, number)
+		if srcHeader == nil || dstHeader == nil {
+			return fmt.Errorf("missing header at block %d", number)
+		}
+		if srcHeader.Root != dstHeader.Root {
+			return fmt.Errorf("first state-root mismatch at block %d: source=%s destination=%s block=%s", number, srcHeader.Root, dstHeader.Root, srcHash)
+		}
+		lastSrcRoot = srcHeader.Root
+		lastDstRoot = dstHeader.Root
+		if srcHeader.Root == dstPathRoot {
+			pathRootBlock = number
+			pathRootFound = true
+		}
+		if number%10000 == 0 {
+			log.Info("Compared canonical headers", "number", number, "end", end)
+		}
+	}
+	log.Info("Source and destination canonical headers match", "start", m.config.CompareStart, "end", end,
+		"sourceHeaderRoot", lastSrcRoot.Hex(),
+		"destinationHeaderRoot", lastDstRoot.Hex(),
+		"destinationPathRoot", dstPathRoot.Hex(),
+		"pathRootFound", pathRootFound,
+		"pathRootBlock", pathRootBlock,
+		"sourceHead", srcHead.Number.Uint64(),
+		"destinationHead", dstHead.Number.Uint64(),
+		"sourceHeadRoot", srcHead.Root.Hex(),
+		"destinationHeadRoot", dstHead.Root.Hex())
+	return nil
+}
+
+// findStateRoot scans canonical headers in a read-only source database. It is
+// intentionally separate from migration so operators can recover the exact
+// end block for an already-converted destination without running an RPC node.
+func (m *Migrator) findStateRoot(ctx context.Context) error {
+	src, err := openChainDB(&m.config.Src, "src-scan", true, false)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	endState, err := selectState(src, m.config.FindEndBlock)
+	if err != nil {
+		return err
+	}
+	start := m.config.FindStartBlock
+	end := endState.header.Number.Uint64()
+	if start > end {
+		return fmt.Errorf("find-start-block %d is greater than end block %d", start, end)
+	}
+	target := common.HexToHash(m.config.FindStateRoot)
+	for number := start; number <= end; number++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		hash := rawdb.ReadCanonicalHash(src, number)
+		if hash != (common.Hash{}) {
+			header := rawdb.ReadHeader(src, hash, number)
+			if header != nil && header.Root == target {
+				log.Info("Found state root", "number", number, "block", hash, "root", target)
+				return nil
+			}
+		}
+		if number%10000 == 0 {
+			log.Info("Scanning canonical headers", "number", number, "end", end)
+		}
+	}
+	return fmt.Errorf("state root %s not found in canonical blocks %d-%d", target, start, end)
+}
+
 func (m *Migrator) convertState(ctx context.Context, src ethdb.Database, dst ethdb.Database, root common.Hash, write bool) error {
 	srcTrieDB := triedb.NewDatabase(src, triedb.HashDefaults)
 	defer srcTrieDB.Close()
@@ -288,6 +587,13 @@ func (m *Migrator) convertState(ctx context.Context, src ethdb.Database, dst eth
 }
 
 func (m *Migrator) copyAccountTrie(ctx context.Context, writer *pathWriter, srcTrieDB *triedb.Database, accountTrie *trie.Trie, stateRoot common.Hash) error {
+	if m.config.StateWorkers == 1 {
+		return m.copyAccountTrieSequential(ctx, writer, srcTrieDB, accountTrie, stateRoot)
+	}
+	return m.copyAccountTrieParallel(ctx, writer, srcTrieDB, accountTrie, stateRoot)
+}
+
+func (m *Migrator) copyAccountTrieSequential(ctx context.Context, writer *pathWriter, srcTrieDB *triedb.Database, accountTrie *trie.Trie, stateRoot common.Hash) error {
 	it, err := accountTrie.NodeIterator(nil)
 	if err != nil {
 		return err
@@ -321,6 +627,124 @@ func (m *Migrator) copyAccountTrie(ctx context.Context, writer *pathWriter, srcT
 		accountHash := common.BytesToHash(accountHashBytes)
 		if err := m.copyStorageTrie(ctx, writer, srcTrieDB, stateRoot, accountHash, account.Root); err != nil {
 			return err
+		}
+	}
+	if err := it.Error(); err != nil {
+		return fmt.Errorf("iterate account trie: %w", err)
+	}
+	return nil
+}
+
+type storageTrieJob struct {
+	accountHash common.Hash
+	storageRoot common.Hash
+}
+
+func (m *Migrator) copyAccountTrieParallel(ctx context.Context, writer *pathWriter, srcTrieDB *triedb.Database, accountTrie *trie.Trie, stateRoot common.Hash) error {
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	maxInFlight := m.config.StateMaxInFlight
+	if maxInFlight == 0 {
+		maxInFlight = m.config.StateWorkers
+	}
+	queueSize := maxInFlight - m.config.StateWorkers
+	jobs := make(chan storageTrieJob, queueSize)
+	var (
+		workers   sync.WaitGroup
+		errOnce   sync.Once
+		workerErr error
+	)
+	recordWorkerError := func(err error) {
+		errOnce.Do(func() {
+			workerErr = err
+			cancel()
+		})
+	}
+
+	for i := 0; i < m.config.StateWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			storageWriter := writer.sibling()
+			for job := range jobs {
+				if err := workerCtx.Err(); err != nil {
+					return
+				}
+				m.stats.activeStorageWorkers.Add(1)
+				err := m.copyStorageTrie(workerCtx, storageWriter, srcTrieDB, stateRoot, job.accountHash, job.storageRoot)
+				m.stats.activeStorageWorkers.Add(^uint64(0))
+				if err != nil {
+					recordWorkerError(err)
+					return
+				}
+				m.stats.storageJobsCompleted.Add(1)
+			}
+			if err := storageWriter.Flush(); err != nil {
+				recordWorkerError(err)
+			}
+		}()
+	}
+
+	producerErr := m.copyAccountTrieAndScheduleStorage(workerCtx, writer, accountTrie, jobs)
+	if producerErr != nil {
+		cancel()
+	}
+	close(jobs)
+	workers.Wait()
+	if workerErr != nil {
+		return workerErr
+	}
+	if producerErr != nil {
+		if errors.Is(producerErr, context.Canceled) && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return producerErr
+	}
+	return nil
+}
+
+func (m *Migrator) copyAccountTrieAndScheduleStorage(ctx context.Context, writer *pathWriter, accountTrie *trie.Trie, jobs chan<- storageTrieJob) error {
+	it, err := accountTrie.NodeIterator(nil)
+	if err != nil {
+		return err
+	}
+	for it.Next(true) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if blob := it.NodeBlob(); len(blob) > 0 {
+			if err := writer.WriteAccountNode(common.CopyBytes(it.Path()), common.CopyBytes(blob)); err != nil {
+				return err
+			}
+			m.stats.accountNodes.Add(1)
+			m.stats.bytes.Add(uint64(len(blob)))
+		}
+		if !it.Leaf() {
+			continue
+		}
+		m.stats.accountLeaves.Add(1)
+		accountHashBytes := common.CopyBytes(it.LeafKey())
+		if len(accountHashBytes) != common.HashLength {
+			return fmt.Errorf("unexpected account trie leaf key length %d", len(accountHashBytes))
+		}
+		var account types.StateAccount
+		if err := rlp.DecodeBytes(common.CopyBytes(it.LeafBlob()), &account); err != nil {
+			return fmt.Errorf("decode account leaf %x: %w", accountHashBytes, err)
+		}
+		if account.Root == types.EmptyRootHash {
+			continue
+		}
+		job := storageTrieJob{
+			accountHash: common.BytesToHash(accountHashBytes),
+			storageRoot: account.Root,
+		}
+		m.stats.storageJobsScheduled.Add(1)
+		select {
+		case jobs <- job:
+		case <-ctx.Done():
+			m.stats.storageJobsScheduled.Add(^uint64(0))
+			return ctx.Err()
 		}
 	}
 	if err := it.Error(); err != nil {
@@ -377,6 +801,7 @@ func (m *Migrator) writePathMetadata(dst ethdb.Database, root common.Hash) error
 }
 
 type pathWriter struct {
+	db             ethdb.Database
 	batch          ethdb.Batch
 	idealBatchSize int
 	write          bool
@@ -389,11 +814,16 @@ func newPathWriter(dst ethdb.Database, idealBatchSize int, write bool, stats *St
 		batch = dst.NewBatch()
 	}
 	return &pathWriter{
+		db:             dst,
 		batch:          batch,
 		idealBatchSize: idealBatchSize,
 		write:          write,
 		stats:          stats,
 	}
+}
+
+func (w *pathWriter) sibling() *pathWriter {
+	return newPathWriter(w.db, w.idealBatchSize, w.write, w.stats)
 }
 
 func (w *pathWriter) WriteAccountNode(path []byte, blob []byte) error {
@@ -443,7 +873,8 @@ func (m *Migrator) cleanupLegacyHashState(ctx context.Context, db ethdb.Database
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !rawdb.IsLegacyTrieNode(it.Key(), it.Value()) {
+		// A bare code blob can also be stored under its Keccak hash.
+		if !rawdb.IsLegacyTrieNode(it.Key(), it.Value()) || !legacy.NodeShape(it.Value()) {
 			continue
 		}
 		size := len(it.Key()) + len(it.Value())
@@ -573,6 +1004,27 @@ func compactDestination(db ethdb.Database) error {
 }
 
 func VerifyPathState(ctx context.Context, db ethdb.Database, root common.Hash) error {
+	started := time.Now()
+	lastProgress := started
+	var accountNodes uint64
+	var accountLeaves uint64
+	var storageTries uint64
+	var storageNodes uint64
+	var storageLeaves uint64
+	logProgress := func(force bool) {
+		if !force && time.Since(lastProgress) < 30*time.Second {
+			return
+		}
+		log.Info("Pathdb verification progress",
+			"accountNodes", accountNodes,
+			"accountLeaves", accountLeaves,
+			"storageTries", storageTries,
+			"storageNodes", storageNodes,
+			"storageLeaves", storageLeaves,
+			"elapsed", time.Since(started))
+		lastProgress = time.Now()
+	}
+
 	if _, err := rawdb.ParseStateScheme(rawdb.PathScheme, db); err != nil {
 		return err
 	}
@@ -602,12 +1054,15 @@ func VerifyPathState(ctx context.Context, db ethdb.Database, root common.Hash) e
 		return err
 	}
 	for accountIt.Next(true) {
+		accountNodes++
+		logProgress(false)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !accountIt.Leaf() {
 			continue
 		}
+		accountLeaves++
 		accountHashBytes := common.CopyBytes(accountIt.LeafKey())
 		if len(accountHashBytes) != common.HashLength {
 			return fmt.Errorf("unexpected destination account trie leaf key length %d", len(accountHashBytes))
@@ -619,6 +1074,7 @@ func VerifyPathState(ctx context.Context, db ethdb.Database, root common.Hash) e
 		if account.Root == types.EmptyRootHash {
 			continue
 		}
+		storageTries++
 		storageTrie, err := trie.New(trie.StorageTrieID(root, common.BytesToHash(accountHashBytes), account.Root), pathTrieDB)
 		if err != nil {
 			return fmt.Errorf("open destination storage trie account %x root %s: %w", accountHashBytes, account.Root, err)
@@ -628,6 +1084,11 @@ func VerifyPathState(ctx context.Context, db ethdb.Database, root common.Hash) e
 			return err
 		}
 		for storageIt.Next(true) {
+			storageNodes++
+			if storageIt.Leaf() {
+				storageLeaves++
+			}
+			logProgress(false)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -639,6 +1100,14 @@ func VerifyPathState(ctx context.Context, db ethdb.Database, root common.Hash) e
 	if err := accountIt.Error(); err != nil {
 		return fmt.Errorf("iterate destination account trie: %w", err)
 	}
-	log.Info("Pathdb verification completed", "root", root)
+	logProgress(true)
+	log.Info("Pathdb verification completed",
+		"root", root,
+		"accountNodes", accountNodes,
+		"accountLeaves", accountLeaves,
+		"storageTries", storageTries,
+		"storageNodes", storageNodes,
+		"storageLeaves", storageLeaves,
+		"elapsed", time.Since(started))
 	return nil
 }
