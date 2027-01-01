@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "eth/filters/filter_head_race_test.go": "../scripts/testdata/geth/filter_head_race_test.go"
+  }
+}
